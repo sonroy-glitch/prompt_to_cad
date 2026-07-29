@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -c \"import cadquery as cq; print\\('cadquery', cq.__version__\\); print\\(hasattr\\(cq.exporters,'export'\\)\\)\")",
+      "Bash(python -c \"import ast; ast.parse\\(open\\('app.py'\\).read\\(\\)\\); print\\('syntax OK'\\)\")",
+      "Bash(python -c ' *)"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider             = "prisma-client-py"
+  interface            = "sync"
+  recursive_type_depth = 5
+}
+
+model User {
+  id       String    @id @default(uuid())
+  email    String  @unique
+  name     String
+  password String
+  user_model user_models[]
+}
+model user_models{
+  id       String    @id @default(uuid())
+  description String
+  material String
+  L Float
+  W Float
+  H Float
+  manufacturing_process String
+  user_Id String
+  user User @relation(references:[id],fields:[user_Id])
+}
+

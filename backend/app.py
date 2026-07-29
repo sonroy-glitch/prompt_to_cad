@@ -1,13 +1,103 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify,Response
 from flask_cors import CORS
+from prisma import Prisma
+import bcrypt
 from anthropic import Anthropic
 import re
+import os
+import base64
+import tempfile
+import traceback
+import cadquery as cq
+from dotenv import load_dotenv
+
+load_dotenv()
 
 app = Flask(__name__)
-client = Anthropic(api_key="")
+client = Anthropic(api_key=os.getenv("API_KEY"))
 CORS(app, origins="*")
 
-SYSTEM_PROMPT = """You are an expert CadQuery engineer. Your only job is to write valid, executable CadQuery Python code that produces a 3D solid model matching the user's description and constraints.
+prisma = Prisma()
+
+@app.before_request
+def connect_db():
+    if not prisma.is_connected():
+        prisma.connect()
+
+@app.teardown_appcontext
+def shutdown_db(exception=None):
+    if prisma.is_connected():
+        prisma.disconnect()
+
+#email ,password, name
+@app.route("/",methods=['GET'])
+def health():
+  return jsonify({
+      "msg":"Server is healthy and running"
+  })
+  
+  
+@app.route("/signin",methods=['POST'])
+def signin():
+    data=request.get_json()
+    
+    try:
+      response=prisma.user.find_unique(
+          where={"email": data["email"]}
+      )
+      if response:
+          #signin
+          is_correct= bcrypt.checkpw(
+              data['password'].encode('utf-8'),
+              response.password.encode('utf-8')
+          )
+          if is_correct:
+              return jsonify({
+                  "id":response.id,
+                  "name":response.name,
+                  "email":response.email,
+                  "msg":"You have successfully signed in "
+              }),200
+          else:
+              return jsonify({
+                  "msg":"Your password was incorrect"
+              }),401
+      else:
+          hashed_password=bcrypt.hashpw(
+              data['password'].encode('utf-8'),
+              bcrypt.gensalt()
+          ).decode('utf-8')
+          user_response=prisma.user.create(
+              data={
+                  "name":data['name'],
+                  "email":data['email'],
+                  "password":hashed_password
+              }
+          )
+          return jsonify({
+              "id":user_response.id,
+              "name":user_response.name,
+              "email":user_response.email,
+              "msg":"You have successfully signed up "
+          }),200
+    except Exception as e:
+        print(f"error: {e}")
+        return jsonify({
+            "msg":"Something is up with the server"
+        }),500
+    #signup 
+
+#history
+
+
+
+
+
+
+
+
+SYSTEM_PROMPT = """You are an expert CadQuery engineer. Your only job is to write valid, executable CadQuery
+ Python code that produces a 3D solid model matching the user's description and constraints.
 
 OUTPUT RULES:
 - Raw Python code only. No markdown. No backticks. No explanation.
@@ -218,7 +308,7 @@ ASSEMBLY ORDER LOCK — strict 6-stage sequence, no deviations
     Dimensions, fillets, derived coordinates, sketch point variables.
     All assert statements for sketch validation.
     All PLACEMENT ANALYSIS comment blocks for each child feature.
-    No CadQuery objects created yet.
+    No CadQuery objects created yet. 
 
   STAGE 2 — BUILD BASE BODY:
     Create the primary/largest solid. This is the anchor for all other features.
@@ -320,9 +410,9 @@ Please think properly before giving the code.
 
 def build_user_message(description, material, L, W, H, manufacturing_process,execution_error=None):
     msg= f"""DESCRIPTION: {description}
-MATERIAL: {material}
-MAX_SIZE: {L}x{W}x{H}mm
-PROCESS: {manufacturing_process}"""
+            MATERIAL: {material}
+            MAX_SIZE: {L}x{W}x{H}mm
+            PROCESS: {manufacturing_process}"""
     if execution_error:
         msg += f"\nEXECUTION_ERROR: {execution_error}"
     return msg
@@ -333,10 +423,8 @@ def clean_code(raw: str) -> str:
     return raw
 
 
-@app.route("/", methods=["POST"])
-def code_generation():
-    data = request.get_json()
-
+def generate_code(data, execution_error=None):
+    """Ask the model for CadQuery code, optionally with a prior execution error."""
     message = client.messages.create(
         model="claude-opus-4-6",
         max_tokens=8192,
@@ -345,21 +433,83 @@ def code_generation():
             {
                 "role": "user",
                 "content": build_user_message(
-                    data["description"],
+                    data["description"], 
                     data["material"],
                     data["L"],
                     data["W"],
                     data["H"],
                     data["manufacturing_process"],
-                    data['execution_error']
+                    execution_error,
                 ),
             }
         ],
     )
-    print(clean_code(message.content[0].text))
+    return clean_code(message.content[0].text)
+
+
+def run_cadquery_code(code):
+    """Execute generated CadQuery code and export the `result` solid to a temp STL file.
+
+    Returns the STL file path on success. Raises on any execution/export failure so
+    the caller can feed the error back to the model.
+    """
+    namespace = {}
+    # Execute the model-generated script. `result` must be defined by the script.
+    exec(code, namespace)
+
+    result = namespace.get("result")
+    if result is None:
+        raise ValueError("Generated code did not assign a `result` variable.")
+
+    # Temp-store the STL (multer's Python analog: tempfile). delete=False so the
+    # file survives after the handle closes; the caller cleans it up.
+    tmp = tempfile.NamedTemporaryFile(suffix=".stl", delete=False)
+    tmp.close()
+    cq.exporters.export(result, tmp.name)
+    return tmp.name
+
+
+@app.route("/code-generation", methods=["POST"])
+def code_generation():
+    data = request.get_json()
+
+    max_attempts = 3
+    execution_error = data.get("execution_error")
+    last_code = None
+
+    for attempt in range(max_attempts):
+        code = generate_code(data, execution_error)
+        last_code = code
+        print(f"--- attempt {attempt + 1} ---")
+        print(code)
+        print("Code generation success")
+
+        stl_path = None
+        try:
+            stl_path = run_cadquery_code(code)
+            with open(stl_path, "rb") as f:
+                stl_bytes = f.read()
+
+            return jsonify({
+                "code": code,
+                "stl": base64.b64encode(stl_bytes).decode("utf-8"),
+                "filename": "model.stl",
+                "attempts": attempt + 1,
+            }), 201
+        except Exception:
+            execution_error = traceback.format_exc()
+            print(f"execution failed on attempt {attempt + 1}:\n{execution_error}")
+        finally:
+            if stl_path and os.path.exists(stl_path):
+                os.remove(stl_path)
+
+    # All attempts failed — return the last code and the error for debugging.
     return jsonify({
-        "code": clean_code(message.content[0].text)
-    }), 201
+        "code": last_code,
+        "error": "Code generation failed to produce a valid solid.",
+        "execution_error": execution_error,
+        "attempts": max_attempts,
+    }), 422
 
 
 if __name__ == "__main__":

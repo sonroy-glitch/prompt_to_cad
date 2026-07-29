@@ -2,11 +2,12 @@
 
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { RotateCcw, Download, Eye, EyeOff } from 'lucide-react';
 
 export function STLViewer() {
+  
   const [wireframe, setWireframe] = useState(false);
   const cameraRef = useRef<any>(null);
 

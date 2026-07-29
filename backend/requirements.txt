@@ -2,3 +2,5 @@ flask
 flask_cors
 anthropic
 cadquery
+bcrypt
+prisma

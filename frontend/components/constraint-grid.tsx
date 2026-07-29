@@ -65,3 +65,5 @@ export function ConstraintGrid({ constraints, onChange }: ConstraintGridProps) {
     </div>
   );
 }
+
+
